@@ -1,100 +1,126 @@
 # Update
 
-This document explains the update process for adapting this Mod to new versions of Minecraft.
+This document explains the process for adding support for a new Minecraft version.
 
-## Multi-Version Structure
+## Multi-Version, Multi-Loader Structure
 
-This project uses a multi-version build structure. Each Minecraft version has its own module directory (`forge/<VERSION>/`) with version-specific source code and resources. Version configuration is stored in `props/<VERSION>.properties`.
+Each Minecraft version has its own set of modules, one per loader:
+
+| Path | Purpose |
+|------|---------|
+| `props/<VERSION>.properties` | Version numbers and enabled loaders |
+| `common/<VERSION>/` | Loader-independent code and assets (1.21.1 and later) |
+| `forge/<VERSION>/` | Forge module |
+| `fabric/<VERSION>/` | Fabric module (1.20.1 and later) |
+| `neoforge/<VERSION>/` | NeoForge module (1.21.1 and later) |
+
+`settings.gradle` includes only the modules of `-Ptarget_mc_version=<VERSION>`.
+Older versions (1.16.5 - 1.21.x) share some code through `common/shared`, `fabric/base` and `neoforge/base`.
+Minecraft 26.x and 1.21.11 have no shared sources, so every file lives in the version's own module.
 
 ## Adding a New Minecraft Version
 
-### 1. Create Version Properties
+Copy the modules from the closest existing version (usually the previous one) and adapt them.
+The 26.x line targets Java 25 and supports Forge, Fabric and NeoForge.
 
-Create `props/<NEW_VERSION>.properties`:
+### 1. Look Up Version Numbers
+
+Pick the Forge version marked as "Recommended" when one exists, otherwise the latest.
+
+| Value | Where to check |
+|-------|----------------|
+| Forge version | `https://maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml` (all versions) and `https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json` (recommended / latest) |
+| NeoForge version | `https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml` |
+| NeoForm version | `https://maven.neoforged.net/releases/net/neoforged/neoform/maven-metadata.xml` |
+| Fabric Loader | `https://meta.fabricmc.net/v2/versions/loader` |
+| Fabric API | `https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/maven-metadata.xml` (use the entry ending with `+<MC_VERSION>`) |
+| Gradle version required by Fabric Loom | The `org.gradle.plugin.api-version` attribute in the Loom plugin's `.module` file on `maven.fabricmc.net` |
+
+ParchmentMC is disabled for all versions because it breaks compilation (Direction switch expressions) in the multi-project setup, so it needs no lookup.
+
+### 2. Create the Version Properties
+
+Create `props/<NEW_VERSION>.properties`. Example for 26.3:
 
 ```properties
-minecraft_version=<NEW_VERSION>
-java_version=21
-forge_version=<NEW_VERSION>-<FORGE_VERSION>
-forge_major_version=<FORGE_MAJOR>
-enabled_platforms=forge
+minecraft_version=26.3
+java_version=25
+forge_version=26.3-66.0.10
+forge_major_version=66
+fabric_loader_version=0.19.5
+fabric_api_version=0.162.0+26.3
+neoforge_version=26.3.0.76
+neoform_version=26.3-1
+enabled_platforms=forge,fabric,neoforge
 ```
 
-### 2. Forge Version Selection
+Use the closest existing props file as the template, because the keys differ by version (for example, 1.16.5 has only the Forge keys).
 
-The Mod is based on [Minecraft Forge](https://files.minecraftforge.net/net/minecraftforge/forge/), so the Forge version corresponding to the Minecraft version needs to be specified.
-Usually, multiple Forge versions are provided for a given Minecraft version.
-If there is a version marked as "Download Recommended", select that version.
-If no such version exists, select the latest version.
+### 3. Copy the Modules
 
-### 3. ParchmentMC (Optional)
-
-ParchmentMC is currently disabled for all versions due to compilation issues (Direction switch expressions fail) in the multi-project setup. If this is resolved in the future, add `parchment_mc_version=YYYY.MM.DD-<MC_VERSION>` to the props file.
-
-To get the exact version, check the Maven metadata XML:
-```
-https://ldtteam.jfrog.io/artifactory/parchmentmc-internal/org/parchmentmc/data/parchment-<MC_VERSION>/maven-metadata.xml
-```
-
-### 4. Create Module Directory
-
-Create `forge/<NEW_VERSION>/` by copying from the nearest existing version:
+Copy `common`, `forge`, `fabric` and `neoforge` from the previous version:
 
 ```bash
-cp -r forge/<NEAREST_VERSION>/src forge/<NEW_VERSION>/src
-cp forge/<NEAREST_VERSION>/build.gradle forge/<NEW_VERSION>/build.gradle
+for m in common forge fabric neoforge; do
+  cp -R $m/<PREVIOUS_VERSION> $m/<NEW_VERSION>
+done
 ```
 
-### 5. Update Source Code
+Check that the copy has no build outputs (`build/`, `run/`) before committing.
 
-Adapt the source code for API changes. Key differences between version groups:
-- **Forge 56+** (1.21.6+): Uses BusGroup, requires eventbus-validator annotation processor
-- **Forge 53-55** (1.21.3-1.21.5): Uses IEventBus, IceCreamStandRenderState
-- **Forge 52** (1.21.1): Old rendering system, old food system, ModelEvent.RegisterAdditional
+### 4. Update Mod Metadata
 
-### 6. Update Mod Metadata
+- `forge/<NEW_VERSION>/src/main/resources/META-INF/mods.toml`
+  - `loaderVersion` and the `forge` dependency `versionRange`: the Forge major version, e.g. `"[66,)"`
+  - the `minecraft` dependency `versionRange`: the new Minecraft version, e.g. `"[26.3,)"`
+- `fabric/<NEW_VERSION>/src/main/resources/fabric.mod.json` and `neoforge/<NEW_VERSION>/src/main/resources/META-INF/neoforge.mods.toml` take their versions from the props file, so they usually need no change.
 
-Update `forge/<NEW_VERSION>/src/main/resources/META-INF/mods.toml`:
+### 5. Register the Version
 
-1. **loaderVersion**: Match the Forge major version (e.g., `"[59,)"` for Forge 59.x.x)
-2. **Forge dependency versionRange**: Match the Forge major version
-3. **Minecraft dependency versionRange**: Match the target Minecraft version
+- Add the version to `supportedVersions` in `gradle/multi-version-tasks.gradle`.
+- If Gradle, Fabric Loom or ModDevGradle must be bumped for the new version, update `gradle.properties` and `gradle/wrapper/gradle-wrapper.properties`, then confirm that the other versions still build (see step 7).
 
-### 7. Register in Multi-Version Tasks
+### 6. Fix API Changes
 
-Add the new version to `supportedVersions` in `gradle/multi-version-tasks.gradle`.
-
-### 8. Build and Test
+Build the new version and adapt the source for API changes:
 
 ```bash
-./gradlew clean build -Ptarget_mc_version=<NEW_VERSION>
+./gradlew build -Ptarget_mc_version=<NEW_VERSION>
+```
+
+Tips:
+- The `IceCreamStand` class has many implementations similar to `ItemFrame`. Comparing `ItemFrame` before and after the update often shows the fix.
+- Check the [Forge documentation](https://docs.minecraftforge.net/en/latest/) (separated by version) and the NeoForge and Fabric docs for API changes.
+- Static JSON (recipes, advancements, models) is not validated by the build. Renamed keys fail at runtime, or are silently ignored, so check them with `runServer` (step 7).
+- If the build fails for a build-system reason, download the MDK for that version and compare `build.gradle` and `gradle/wrapper/gradle-wrapper.properties` with it (https://files.minecraftforge.net/net/minecraftforge/forge/).
+
+### 7. Verify
+
+```bash
+# Server start loads advancements and recipes, so it catches static JSON errors
+./gradlew :forge:runServer -Ptarget_mc_version=<NEW_VERSION>
+./gradlew :fabric:runServer -Ptarget_mc_version=<NEW_VERSION>
+./gradlew :neoforge:runServer -Ptarget_mc_version=<NEW_VERSION>
+
+# Client check, for each loader
 ./gradlew :forge:runClient -Ptarget_mc_version=<NEW_VERSION>
+
+# All versions still build (needed whenever shared build files changed)
+./gradlew buildAll
 ```
 
-Verify:
-- Minecraft starts properly
-- No mod errors are displayed
-- Create a new Creative Mode world or open an existing world and verify normal operation
-  - Items are registered in the Creative Tab
-  - Icons and titles are displayed in the Creative Tab
-  - Items can be selected from the Creative Tab and placed/used
-  - Some placeable and rotatable items should maintain their rotation state when the world is saved after rotation and then reopened
+In the client, verify:
+- Minecraft starts properly and no mod errors are displayed
+- Items are registered in the Creative Tab with icons and titles
+- Items can be selected from the Creative Tab and placed/used
+- Placeable and rotatable items keep their rotation after saving and reopening the world
 
-## Changes Due to Minecraft Forge Updates
+### 8. Update Documentation
 
-With Minecraft Forge updates, APIs may change even with minor version updates.
-As needed, update existing code referencing the [Minecraft Forge documentation](https://docs.minecraftforge.net/en/latest/).
-This documentation is separated by version.
+- `README.md`: the supported version table
+- `CHANGELOG.md`: add an entry under `[Unreleased]`
+- `CLAUDE.md`: the supported version range and the module layout
+- `docs/curseforge_description.md` and `docs/modrinth_description.md`: the supported version range
+- `UPDATE.md`: record any new pitfall you hit, so the next update goes smoothly
 
-Also, comparing the implementation of related classes before and after version upgrades can sometimes help find implementation methods.
-For example, the `IceCreamStand` class has many implementations similar to the `ItemFrame` class.
-Therefore, if compilation errors occur in the `IceCreamStand` class, comparing the implementation changes of the `ItemFrame` class before and after the update can sometimes help find the appropriate update method.
-
-## Troubleshooting
-
-If the build doesn't work well and it seems to be a build issue rather than a problem with the Mod's source code, it's good to download the MDK zip file for the corresponding version and compare build-related files like build.gradle.
-Settings may have been significantly updated.
-MDK can be downloaded from the following location.
-Note that pages are separated by version.
-https://files.minecraftforge.net/net/minecraftforge/forge/
-Extract the downloaded MDK zip file and compare files like build.gradle and gradle/wrapper/gradle-wrapper.properties contained within.
+For releasing, see `RELEASE.md`.
